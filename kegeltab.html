@@ -328,6 +328,8 @@ const CAP = window.Capacitor;
 const NATIVE = !!(CAP && CAP.isNativePlatform && CAP.isNativePlatform());
 /* Installable web app (PWA): the build adds <meta name="kl-pwa">; data stays on the device, works offline. */
 const PWA = !NATIVE && !!document.querySelector('meta[name="kl-pwa"]');
+/* Android: no install prompt from the app. Some tablets crash when Chrome builds the app; a plain Chrome shortcut always works. */
+const ANDROID = /Android/i.test(navigator.userAgent);
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const STANDALONE = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 const plug = n => (NATIVE && CAP.Plugins && CAP.Plugins[n]) || null;
@@ -642,7 +644,7 @@ function render(){
   if(S.updateReady) html += '<div class="banner"><span>Eine neue Version von KegelTab ist da.</span><button class="btn primary" data-act="applyUpdate">Jetzt aktualisieren</button></div>';
   if(PWA && !STANDALONE && !S.hintDismissed && S.tab === 'abend'){
     if(IOS) html += '<div class="banner"><span>Als App installieren: unten in Safari auf <b>Teilen</b> (Quadrat mit Pfeil) tippen, dann <b>„Zum Home-Bildschirm“</b>.</span><button class="btn" data-act="dismissHint">OK</button></div>';
-    else if(S.installEvt) html += '<div class="banner"><span>KegelTab lässt sich als App installieren.</span><span class="row"><button class="btn" data-act="dismissHint">Später</button><button class="btn primary" data-act="install">Installieren</button></span></div>';
+    else if(S.installEvt && !ANDROID) html += '<div class="banner"><span>KegelTab lässt sich als App installieren.</span><span class="row"><button class="btn" data-act="dismissHint">Später</button><button class="btn primary" data-act="install">Installieren</button></span></div>';
   }
   if(!cfg){
     html += S.loading ? '<div class="empty"><p class="muted">KegelTab wird geladen…</p></div>' : viewNoConfig();
