@@ -1476,10 +1476,16 @@ function buildPdf(games){
           case 'abs': if(r.att === 'absent') doc.text('x', center(col), yb, {align:'center'}); break;
           case 'pen': { const cnt = here ? (o.cnt[col.p.id] || 0) : 0; if(cnt) tally(doc, X(col.x), col.w * s, yRow(i), rowMM, cnt, fs); break; }
           case 'total': doc.setFont('helvetica', 'bold'); money(col, o.total); break;
-          case 'paid': if(o.paid) money(col, o.paid); break;
+          case 'paid':
+            if(o.paid && o.open === 0){ // fully paid: green tick (drawn, the PDF font has no ✓)
+              const cx = center(col), h = Math.min(rowMM * 0.45, 3.2), yc = yRow(i) + rowMM / 2;
+              doc.setDrawColor(...green); doc.setLineWidth(0.55);
+              doc.line(cx - h * 0.55, yc, cx - h * 0.15, yc + h * 0.45); doc.line(cx - h * 0.15, yc + h * 0.45, cx + h * 0.65, yc - h * 0.5);
+              doc.setDrawColor(...ink);
+            } else if(o.paid) money(col, o.paid);
+            break;
           case 'open':
             if(o.open){ doc.setFont('helvetica', 'bold'); doc.setTextColor(...red); money(col, o.open); }
-            else if(o.total){ doc.setFontSize(fs * 0.8); doc.setTextColor(...green); fit(col, 'bezahlt'); doc.text('bezahlt', center(col), yb, {align:'center'}); }
             break;
           case 'prior': if(lay.prior[r.id]) money(col, lay.prior[r.id]); else doc.text('–', right(col), yb, {align:'right'}); break;
           case 'due': { const t = o.open + (lay.prior[r.id] || 0); if(t){ doc.setFont('helvetica', 'bold'); doc.setTextColor(...red); money(col, t); } else doc.text('–', right(col), yb, {align:'right'}); break; }
@@ -1612,8 +1618,8 @@ function buildXlsx(games){
           case 'pen': v = here && o.cnt[col.p.id] ? o.cnt[col.p.id] : null; break;
           case 'total': v = o.total / 100; f = font({bold:true}); al.horizontal = 'right'; break;
           case 'avg': v = i === 0 ? c.avg / 100 : null; f = font({bold:true}); break;
-          case 'paid': v = o.paid ? o.paid / 100 : null; al.horizontal = 'right'; break;
-          case 'open': v = o.open ? o.open / 100 : (o.total ? 'bezahlt' : null); f = o.open ? font({bold:true, color:{argb:RED}}) : font({size:9, color:{argb:'FF1D8A57'}}); al.horizontal = o.open ? 'right' : 'center'; break;
+          case 'paid': if(o.paid && o.open === 0){ v = '✓'; f = font({bold:true, size:13, color:{argb:'FF1D8A57'}}); } else { v = o.paid ? o.paid / 100 : null; al.horizontal = 'right'; } break;
+          case 'open': v = o.open ? o.open / 100 : null; if(o.open) f = font({bold:true, color:{argb:RED}}); al.horizontal = 'right'; break;
           case 'prior': v = lay.prior[r.id] ? lay.prior[r.id] / 100 : '–'; al.horizontal = 'right'; break;
           case 'due': { const t = o.open + (lay.prior[r.id] || 0); v = t ? t / 100 : '–'; if(t) f = font({bold:true, color:{argb:RED}}); al.horizontal = 'right'; break; }
         }
