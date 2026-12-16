@@ -425,7 +425,7 @@ function calc(g, exact){
   const overdue = daysSince(g.date) > R.overdueDays;
   g.roster.forEach(r => {
     const o = rows[r.id];
-    o.start = (r.att === 'present' || (R.startgeldForAbsent && r.att !== 'out')) ? R.startgeld : 0;
+    o.start = r.att === 'present' ? R.startgeld : 0; // excused pay only Ø, unexcused 5 € + Ø
     o.absence = r.att === 'excused' ? avg : r.att === 'absent' ? R.absentFee + avg : 0;
     o.total = o.start + o.pen + o.absence;
     o.paid = (g.paid && g.paid[r.id]) || 0;
@@ -453,6 +453,24 @@ function migrateGames(){
     g.rules.avgStep = 10;
     touch(g);
   });
+}
+/* Open amounts from evenings before the app (Altschulden): kept in config.debts = [{id, pid, name, cents, paid, note, date}]. */
+const debts = () => (S.config && Array.isArray(S.config.debts)) ? S.config.debts : [];
+const debtOpen = x => Math.max(0, x.cents - (x.paid || 0));
+const playerName = pid => { const p = S.config.players.find(x => x.id === pid); return p ? p.name : pid; };
+const parseEur = v => { const n = parseFloat(String(v || '').replace(/\s|€/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.')); return isFinite(n) ? Math.round(n * 100) : NaN; };
+/* Open amounts of one person from before evening g: earlier evenings in the app plus Altschulden (vor der App). */
+function priorOpen(g, pid){
+  const key = x => x.date + '|' + String(x.createdAt || 0).padStart(15, '0');
+  const k0 = key(g), items = [];
+  Object.values(S.games).forEach(x => {
+    if(x.id === g.id || key(x) >= k0) return;
+    const o = calc(x).rows[pid];
+    if(o && o.open > 0) items.push({kind:'game', g:x, label:fmtDate(x.date), open:o.open, fee:o.overdue ? o.fee : 0});
+  });
+  items.sort((a,b) => a.g.date.localeCompare(b.g.date));
+  debts().filter(x => x.pid === pid && debtOpen(x) > 0).forEach(x => items.unshift({kind:'debt', d:x, label:'vor der App' + (x.note ? ' (' + x.note + ')' : ''), open:debtOpen(x), fee:0}));
+  return {items, sum:items.reduce((t,x) => t + x.open, 0)};
 }
 const ATT_ORDER = {present:0, excused:1, absent:2};
 const rosterOrdered = g => g.roster.slice().sort((a,b) => (ATT_ORDER[a.att] - ATT_ORDER[b.att]) || a.name.localeCompare(b.name,'de'));
@@ -731,6 +749,8 @@ function viewSummary(g){
   const rows = rosterOrdered(g);
   const attTxt = {present:'anwesend', excused:'entschuldigt', absent:'unentschuldigt'};
   const lm = listMaker(g, c);
+  const prior = {}; g.roster.forEach(r => prior[r.id] = priorOpen(g, r.id));
+  const priorAll = Object.values(prior).reduce((t,x) => t + x.sum, 0), priorN = Object.values(prior).filter(x => x.sum).length;
   let h = '<div class="gamebar"><div class="d"><span class="eyebrow">Abgeschlossen · ' + weekday(g.date) + (g.example ? ' · Beispiel' : '') + '</span><b>' + fmtDate(g.date) + '</b></div>' +
     '<div class="row"><button class="btn" data-act="exportXlsx" data-gid="' + g.id + '">Excel</button><button class="btn" data-act="exportPdf" data-gid="' + g.id + '">PDF</button></div></div>';
   const feeNote = c.fees ? '<div class="kpi-note warn">inkl. ' + eur(c.fees) + ' Mahngebühren</div>' : '';
@@ -739,13 +759,14 @@ function viewSummary(g){
     '<div class="card"><div class="eyebrow">Noch offen</div><div class="hero-num num" style="color:' + (c.open ? 'var(--accent)' : 'var(--good)') + '">' + eur(c.open) + '</div>' + dueNote + '</div>' +
     '<div class="card"><div class="eyebrow">Ø Strafen (ohne Startgeld)</div><div class="hero-num num">' + eur(c.avg) + '</div></div></div>';
   if(aw.length) h += '<div class="awards">' + aw.map(a => '<div class="award"><span class="e">' + a.e + '</span><span class="t"><small>' + a.title + '</small><b>' + esc(a.name) + '</b><span>' + esc(a.sub) + '</span></span></div>').join('') + '</div>';
+  if(priorAll) h += '<div class="banner"><span>⚠️ <b>' + priorN + (priorN > 1 ? ' Personen haben' : ' Person hat') + ' noch ' + eur(priorAll) + ' von früheren Abenden offen.</b> In der Spalte „Insgesamt offen“ steht, was jede Person heute zusammen zahlen müsste. Auf die Person tippen für Details.</span></div>';
   const groupHead = {present:'Anwesend', excused:'Entschuldigt (zahlen Ø)', absent:'Unentschuldigt (zahlen ' + eur(g.rules.absentFee) + ' + Ø)'};
   let lastAtt = null;
-  h += '<div class="tbl-wrap"><table><thead><tr><th>Name</th><th class="r">Startgeld</th><th class="r">Strafen</th><th class="r">Mahngebühr</th><th class="r">Gesamt</th><th class="r">Offen</th><th>Bezahlt</th></tr></thead><tbody>' +
-    rows.map(r => { const o = c.rows[r.id];
+  h += '<div class="tbl-wrap"><table><thead><tr><th>Name</th><th class="r">Startgeld</th><th class="r">Strafen</th><th class="r">Mahngebühr</th><th class="r">Gesamt</th><th class="r">Offen</th><th class="r">Von früher</th><th class="r">Insgesamt offen</th><th>Bezahlt</th></tr></thead><tbody>' +
+    rows.map(r => { const o = c.rows[r.id], pr = prior[r.id];
       let sep = '';
-      if(r.att !== lastAtt){ lastAtt = r.att; sep = '<tr class="grp"><td colspan="7">' + groupHead[r.att] + '</td></tr>'; }
-      return sep + '<tr><td><button class="btn ghost" style="min-height:36px;padding:0 6px;border:0" data-act="player" data-pid="' + r.id + '">' + esc(r.name) + '</button></td><td class="r num">' + eur(o.start) + '</td><td class="r num">' + eur(o.pen + o.absence) + (r.att !== 'present' ? ' <small class="muted">(' + (r.att === 'excused' ? 'Ø' : '5 € + Ø') + ')</small>' : '') + '</td><td class="r num">' + (o.fee ? '<span class="pill warn">+' + eur(o.fee) + '</span>' : '<span class="muted">–</span>') + '</td><td class="r num"><b>' + eur(o.total + o.fee) + '</b></td><td class="r num">' + (o.open ? '<span class="pill bad">' + eur(o.open) + '</span>' : '<span class="pill good">0,00 €</span>') + '</td><td><button class="toggle" data-act="togglePaid" data-gid="' + g.id + '" data-pid="' + r.id + '" aria-pressed="' + (o.open === 0) + '">' + (o.open === 0 ? '✓ bezahlt' : 'offen') + '</button></td></tr>'; }).join('') +
+      if(r.att !== lastAtt){ lastAtt = r.att; sep = '<tr class="grp"><td colspan="9">' + groupHead[r.att] + '</td></tr>'; }
+      return sep + '<tr><td><button class="btn ghost" style="min-height:36px;padding:0 6px;border:0" data-act="player" data-pid="' + r.id + '">' + esc(r.name) + '</button></td><td class="r num">' + (o.start ? eur(o.start) : '<span class="muted">–</span>') + '</td><td class="r num">' + eur(o.pen + o.absence) + (r.att !== 'present' ? '<small class="muted" style="display:block;font-size:11px;line-height:1.2">(' + (r.att === 'excused' ? 'Ø' : eur(g.rules.absentFee) + ' + Ø') + ')</small>' : '') + '</td><td class="r num">' + (o.fee ? '<span class="pill warn">+' + eur(o.fee) + '</span>' : '<span class="muted">–</span>') + '</td><td class="r num"><b>' + eur(o.total + o.fee) + '</b></td><td class="r num">' + (o.open ? '<span class="pill bad">' + eur(o.open) + '</span>' : '<span class="pill good">0,00 €</span>') + '</td><td class="r num">' + (pr.sum ? '<button class="pill warn" style="border:0;cursor:pointer;font:inherit" data-act="player" data-pid="' + r.id + '" title="' + esc(pr.items.map(x => x.label + ': ' + eur(x.open)).join(', ')) + '">+' + eur(pr.sum) + '</button><small class="muted" style="display:block;font-size:11px;line-height:1.2">' + pr.items.length + ' Posten' + '</small>' : '<span class="muted">–</span>') + '</td><td class="r num">' + ((o.open + pr.sum) ? '<b style="color:var(--accent)">' + eur(o.open + pr.sum) + '</b>' : '<span class="muted">–</span>') + '</td><td><button class="toggle" data-act="togglePaid" data-gid="' + g.id + '" data-pid="' + r.id + '" aria-pressed="' + (o.open === 0) + '">' + (o.open === 0 ? '✓ bezahlt' : 'offen') + '</button></td></tr>'; }).join('') +
     '</tbody></table></div>';
   const cands = g.roster.filter(r => r.att === 'present');
   h += '<div class="card spread"><div><div class="eyebrow">Vorletzte macht die Liste</div>' +
@@ -762,19 +783,35 @@ function delBtn(act, id, label){
 }
 
 /* ----- Kasse ----- */
+function debtsSection(){
+  const list = debts().slice().sort((a,b) => (debtOpen(b) > 0) - (debtOpen(a) > 0) || (a.name || playerName(a.pid)).localeCompare(b.name || playerName(b.pid), 'de'));
+  const openSum = list.reduce((s,x) => s + debtOpen(x), 0);
+  const players = S.config.players.slice().sort((a,b) => a.name.localeCompare(b.name, 'de'));
+  const ro = S.readOnly ? ' disabled' : '';
+  let h = '<section style="display:flex;flex-direction:column;gap:10px"><div class="spread"><h2>Offen aus früheren Abenden</h2><span class="muted" style="font-size:13px">' + (list.length ? 'noch offen ' + eur(openSum) : 'Abende, die noch nicht in der App stehen') + '</span></div><div class="list">';
+  h += list.map(x => { const op = debtOpen(x); return '<div class="li"><span class="grow"><b>' + esc(x.name || playerName(x.pid)) + '</b><small>' + esc(x.note || 'vor der App') + (x.date ? ' · eingetragen ' + fmtDate(x.date) : '') + '</small></span><span class="pill ' + (op ? 'bad' : 'good') + ' num">' + eur(x.cents) + '</span><button class="toggle" data-act="debtPaid" data-id="' + x.id + '" aria-pressed="' + (op === 0) + '"' + ro + '>' + (op === 0 ? '✓ bezahlt' : 'offen') + '</button>' + (S.readOnly ? '' : delBtn('debtDel', x.id, 'Löschen')) + '</div>'; }).join('');
+  if(!S.readOnly) h += '<div class="adm" style="flex-wrap:wrap"><select id="debtWho" aria-label="Person"><option value="">Person wählen</option>' + players.map(p => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</select>' +
+    '<input type="text" id="debtAmt" inputmode="decimal" placeholder="Betrag, z. B. 12,50" aria-label="Offener Betrag in Euro" style="flex:0 1 150px">' +
+    '<input type="text" id="debtNote" placeholder="Wofür? z. B. Abende Okt./Nov." aria-label="Notiz" style="flex:1 1 180px">' +
+    '<button class="btn primary" data-act="addDebt">Hinzufügen</button></div>';
+  return h + '</div></section>';
+}
 function viewKasse(){
   const games = gamesSorted();
-  if(!games.length) return '<div class="empty card">' + pinSvg() + '<h2>Die Kasse ist noch leer</h2><p class="muted">Sobald der erste Abend läuft, siehst du hier, wer noch etwas schuldet.</p><button class="btn primary" data-act="tab" data-tab="abend">Ersten Abend starten</button></div>';
+  if(!games.length && !debts().length) return '<div class="empty card">' + pinSvg() + '<h2>Die Kasse ist noch leer</h2><p class="muted">Sobald der erste Abend läuft, siehst du hier, wer noch etwas schuldet.</p><div class="row" style="justify-content:center"><button class="btn primary" data-act="tab" data-tab="abend">Ersten Abend starten</button></div></div>' + debtsSection();
   const per = {};
   let openAll = 0, paidAll = 0, openFees = 0;
-  games.forEach(g => { const c = calc(g); paidAll += c.paid; g.roster.forEach(r => { const o = c.rows[r.id]; if(!per[r.id]) per[r.id] = {id:r.id, name:r.name, open:0, fees:0, overdue:false, n:0}; per[r.id].open += o.open; if(o.overdue){ per[r.id].overdue = true; per[r.id].fees += o.fee; openFees += o.fee; } if(o.open) per[r.id].n++; }); openAll += c.open; });
+  games.forEach(g => { const c = calc(g); paidAll += c.paid; g.roster.forEach(r => { const o = c.rows[r.id]; if(!per[r.id]) per[r.id] = {id:r.id, name:r.name, open:0, fees:0, overdue:false, n:0, old:0}; per[r.id].open += o.open; if(o.overdue){ per[r.id].overdue = true; per[r.id].fees += o.fee; openFees += o.fee; } if(o.open) per[r.id].n++; }); openAll += c.open; });
+  debts().forEach(x => { const op = debtOpen(x); paidAll += x.paid || 0; openAll += op; if(!per[x.pid]) per[x.pid] = {id:x.pid, name:x.name || playerName(x.pid), open:0, fees:0, overdue:false, n:0, old:0}; per[x.pid].open += op; per[x.pid].old += op; });
   const debtors = Object.values(per).filter(p => p.open > 0).sort((a,b) => b.open - a.open);
+  const subTxt = d => [d.n ? d.n + ' Abend' + (d.n > 1 ? 'e' : '') + ' offen' : '', d.old ? eur(d.old) + ' aus der Zeit vor der App' : '', d.fees ? 'inkl. ' + eur(d.fees) + ' Mahngebühr' : ''].filter(Boolean).join(' · ');
   let h = '<div class="kpis"><div class="card"><div class="eyebrow">Noch offen</div><div class="hero-num num" style="color:' + (openAll ? 'var(--accent)' : 'var(--good)') + '">' + eur(openAll) + '</div>' + (openFees ? '<div class="kpi-note warn">inkl. ' + eur(openFees) + ' Mahngebühren</div>' : '') + '</div>' +
     '<div class="card"><div class="eyebrow">Eingezahlt gesamt</div><div class="hero-num num">' + eur(paidAll) + '</div></div>' +
     '<div class="card"><div class="eyebrow">Abende</div><div class="hero-num num">' + games.length + '</div></div></div>';
   if(games.some(g => g.example)) h += exampleBanner();
+  h += debtsSection();
   h += '<section style="display:flex;flex-direction:column;gap:10px"><div class="spread"><h2>Wer schuldet noch?</h2><span class="muted" style="font-size:13px">Frist ' + S.config.rules.overdueDays + ' Tage, sonst ' + eur(S.config.rules.overdueFee) + '</span></div>';
-  h += debtors.length ? '<div class="list">' + debtors.map(d => '<button class="li" data-act="debtor" data-pid="' + d.id + '"><span class="grow"><b>' + esc(d.name) + '</b><small>' + d.n + ' Abend' + (d.n > 1 ? 'e' : '') + ' offen' + (d.fees ? ' · inkl. ' + eur(d.fees) + ' Mahngebühr' : '') + '</small></span>' + (d.overdue ? '<span class="pill warn">überfällig +' + eur(d.fees) + '</span>' : '') + '<span class="pill bad num">' + eur(d.open) + '</span></button>').join('') + '</div>'
+  h += debtors.length ? '<div class="list">' + debtors.map(d => '<button class="li" data-act="debtor" data-pid="' + d.id + '"><span class="grow"><b>' + esc(d.name) + '</b><small>' + subTxt(d) + '</small></span>' + (d.overdue ? '<span class="pill warn">überfällig +' + eur(d.fees) + '</span>' : '') + '<span class="pill bad num">' + eur(d.open) + '</span></button>').join('') + '</div>'
     : '<div class="card"><b>Alles bezahlt.</b> <span class="muted">Die Kasse ist sauber.</span></div>';
   h += '</section>' + allGamesSection(games);
   return h;
@@ -891,7 +928,6 @@ function viewAdmin(){
     '<div class="adm"><input type="text" id="newPen" placeholder="Neue Strafe, z. B. Pumpe" aria-label="Neue Strafe"><button class="btn primary" data-act="addPen">Hinzufügen</button></div></div></section>';
   h += '<section style="display:flex;flex-direction:column;gap:10px"><h2>Regeln</h2><div class="list">' +
     '<div class="adm"><span class="grow" style="flex:1">Startgeld</span>' + stepper('rule', 'startgeld', R.startgeld, 50) + '</div>' +
-    '<div class="adm"><span style="flex:1">Startgeld auch bei Abwesenheit</span><button class="toggle" data-act="ruleToggle" data-id="startgeldForAbsent" aria-pressed="' + R.startgeldForAbsent + '">' + (R.startgeldForAbsent ? 'ja' : 'nein') + '</button></div>' +
     '<div class="adm"><span style="flex:1">Fehlen ohne Abmeldung (zusätzlich zu Ø)</span>' + stepper('rule', 'absentFee', R.absentFee, 50) + '</div>' +
     '<div class="adm"><span style="flex:1">Zahlungsfrist</span><span class="stepper"><button data-act="days" data-d="-7">−</button><span>' + R.overdueDays + ' Tage</span><button data-act="days" data-d="7">+</button></span></div>' +
     '<div class="adm"><span style="flex:1">Mahngebühr nach Frist</span>' + stepper('rule', 'overdueFee', R.overdueFee, 50) + '</div>' +
@@ -921,7 +957,7 @@ function renderSheet(){
 function sheetPlayer(){
   const g = S.games[S.sheet.gid]; if(!g) return '';
   const r = g.roster.find(x => x.id === S.sheet.pid); if(!r) return '';
-  const c = calc(g), o = c.rows[r.id];
+  const c = calc(g), o = c.rows[r.id], pr = priorOpen(g, r.id);
   const ro = S.readOnly;
   let h = '<div class="spread"><h2>' + esc(r.name) + '</h2><span class="lane-total num">' + eur(o.total + o.fee) + '</span></div>';
   h += '<div class="segctl">' + [['present','Anwesend'],['excused','Entschuldigt'],['absent','Unentschuldigt']].map(([k,l]) => '<button class="' + k + '" data-act="setAtt" data-v="' + k + '" aria-pressed="' + (r.att === k) + '"' + (ro ? ' disabled' : '') + '>' + l + '</button>').join('') + '</div>';
@@ -931,12 +967,33 @@ function sheetPlayer(){
     h += '<p class="muted" style="margin:0">' + (r.att === 'excused' ? 'Zahlt den Durchschnitt des Abends (' + eur(c.avg) + ').' : 'Zahlt ' + eur(g.rules.absentFee) + ' plus den Durchschnitt des Abends (' + eur(c.avg) + ').') + '</p>';
   }
   h += '<div class="card" style="display:flex;flex-direction:column;gap:6px;background:var(--surface-2)">' +
-    line('Startgeld', o.start) + (o.pen ? line('Strafen (inkl. von anderen)', o.pen) : '') + (o.absence ? line('Abwesenheit', o.absence) : '') + (o.fee ? line('⚠️ Mahngebühr (nicht bis ' + fmtDate(c.dueDate) + ' bezahlt)', o.fee) : (o.open && !c.overdue ? '<div class="spread"><span class="muted" style="font-size:12.5px">zahlbar bis ' + fmtDate(c.dueDate) + ', danach +' + eur(g.rules.overdueFee) + '</span></div>' : '')) + line('Bezahlt', -o.paid) +
-    '<div class="spread"><b>Noch offen</b><b class="num" style="color:' + (o.open ? 'var(--accent)' : 'var(--good)') + '">' + eur(o.open) + '</b></div></div>';
+    (o.start ? line('Startgeld', o.start) : '') + (o.pen ? line('Strafen (inkl. von anderen)', o.pen) + penDetail(g, r) : '') + absDetail(g, r, c) + (o.fee ? line('⚠️ Mahngebühr (nicht bis ' + fmtDate(c.dueDate) + ' bezahlt)', o.fee) : (o.open && !c.overdue ? '<div class="spread"><span class="muted" style="font-size:12.5px">zahlbar bis ' + fmtDate(c.dueDate) + ', danach +' + eur(g.rules.overdueFee) + '</span></div>' : '')) + line('Bezahlt', -o.paid) +
+    '<div class="spread"><b>Noch offen' + (pr.sum ? ' (dieser Abend)' : '') + '</b><b class="num" style="color:' + (o.open ? 'var(--accent)' : 'var(--good)') + '">' + eur(o.open) + '</b></div></div>';
+  if(pr.sum) h += '<div class="card" style="display:flex;flex-direction:column;gap:6px;border-color:var(--warn)"><div class="spread"><b>⚠️ Von früher noch offen</b><b class="num" style="color:var(--warn)">' + eur(pr.sum) + '</b></div>' +
+    pr.items.map(x => '<div class="spread" style="padding-left:12px;font-size:13px"><span class="muted">' + esc(x.label) + (x.fee ? ' · inkl. ' + eur(x.fee) + ' Mahngebühr' : '') + '</span><span class="num muted">' + eur(x.open) + '</span></div>').join('') +
+    '<div class="spread" style="border-top:1px solid var(--line);padding-top:6px"><b>Insgesamt zu zahlen</b><b class="num" style="color:var(--accent);font-size:18px">' + eur(o.open + pr.sum) + '</b></div>' +
+    (ro ? '' : '<button class="btn primary" data-act="payAll" data-pid="' + r.id + '" data-gid="' + g.id + '">Alles begleichen (' + eur(o.open + pr.sum) + ')</button>') + '</div>';
   h += '<div class="row"><button class="btn ' + (o.open ? 'good' : '') + '" data-act="togglePaid" data-gid="' + g.id + '" data-pid="' + r.id + '"' + (ro ? ' disabled' : '') + '>' + (o.open ? 'Alles bezahlt' : 'Zahlung zurücksetzen') + '</button><span class="stepper"><button data-act="paidStep" data-d="-50" aria-label="50 Cent weniger bezahlt"' + (ro ? ' disabled' : '') + '>−</button><span>' + eur(o.paid) + '</span><button data-act="paidStep" data-d="50" aria-label="50 Cent mehr bezahlt"' + (ro ? ' disabled' : '') + '>+</button></span></div>';
   return h;
 }
+/* Excused / unexcused: what the amount is made of (Ø = all penalties of the present players ÷ number present). */
+function absDetail(g, r, c){
+  if(r.att === 'present') return '';
+  const sub = t => '<div class="spread" style="padding-left:12px;font-size:13px"><span class="muted">' + t + '</span></div>';
+  return (r.att === 'absent' ? line('Fehlen ohne Abmeldung', g.rules.absentFee) : '') + line('Ø des Abends', c.avg) +
+    sub(eur(c.sumPen) + ' Strafen ÷ ' + c.present + ' Anwesende, auf 10 Cent gerundet');
+}
 const line = (l, c) => '<div class="spread"><span class="muted">' + l + '</span><span class="num">' + eur(c) + '</span></div>';
+/* Breakdown of the penalty sum: own penalties and those paid for other people's throws. */
+function penDetail(g, r){
+  if(r.att !== 'present') return '';
+  const counts = g.counts || {}, present = g.roster.filter(x => x.att === 'present'), out = [];
+  g.penalties.forEach(p => {
+    if(p.mode === 'others') present.forEach(q => { if(q.id === r.id) return; const n = (counts[q.id] || {})[p.id] || 0; if(n) out.push([(p.emoji || '') + ' ' + n + '× ' + p.name + ' von ' + q.name, n, p.cents]); });
+    else { const n = (counts[r.id] || {})[p.id] || 0; if(n) out.push([(p.emoji || '') + ' ' + n + '× ' + p.name + ' (selbst)', n, p.cents]); }
+  });
+  return out.map(([l, n, c]) => '<div class="spread" style="padding-left:12px;font-size:13px"><span class="muted">' + esc(l) + ' · je ' + eur(c) + '</span><span class="num muted">' + eur(n * c) + '</span></div>').join('');
+}
 function sheetRoster(){
   const g = S.games[S.sheet.gid]; if(!g) return '';
   const label = {present:'Anwesend', excused:'Entschuldigt', absent:'Unentschuldigt', out:'Nicht auf der Liste'};
@@ -947,10 +1004,12 @@ function sheetRoster(){
 function sheetDebtor(){
   const pid = S.sheet.pid;
   const items = gamesSorted().map(g => ({g, c:calc(g)})).filter(x => x.c.rows[pid] && x.c.rows[pid].open > 0);
-  if(!items.length) return '<h2>Alles beglichen</h2><p class="muted">Keine offenen Beträge mehr.</p>';
-  const name = items[0].c.rows[pid].name;
-  const sum = items.reduce((s,x) => s + x.c.rows[pid].open, 0);
+  const old = debts().filter(x => x.pid === pid && debtOpen(x) > 0);
+  if(!items.length && !old.length) return '<h2>Alles beglichen</h2><p class="muted">Keine offenen Beträge mehr.</p>';
+  const name = items.length ? items[0].c.rows[pid].name : (old[0].name || playerName(pid));
+  const sum = items.reduce((s,x) => s + x.c.rows[pid].open, 0) + old.reduce((s,x) => s + debtOpen(x), 0);
   return '<div class="spread"><h2>' + esc(name) + '</h2><span class="lane-total num">' + eur(sum) + '</span></div><div class="list">' +
+    old.map(x => '<div class="li"><span class="grow"><b>Vor der App</b><small>' + esc(x.note || 'frühere Abende') + '</small></span><span class="pill bad num">' + eur(debtOpen(x)) + '</span><button class="btn good" data-act="debtPaid" data-id="' + x.id + '">Bezahlt</button></div>').join('') +
     items.map(x => { const o = x.c.rows[pid]; return '<div class="li"><span class="grow"><b>' + fmtDate(x.g.date) + '</b><small>gesamt ' + eur(o.total + o.fee) + (o.fee ? ' · <b style="color:var(--warn)">inkl. ' + eur(o.fee) + ' Mahngebühr</b>' : ' · zahlbar bis ' + fmtDate(x.c.dueDate)) + '</small></span><span class="pill bad num">' + eur(o.open) + '</span><button class="btn good" data-act="togglePaid" data-gid="' + x.g.id + '" data-pid="' + pid + '">Bezahlt</button></div>'; }).join('') +
     '</div><button class="btn primary big" data-act="payAll" data-pid="' + pid + '">Alles begleichen (' + eur(sum) + ')</button>';
 }
@@ -1017,7 +1076,7 @@ function act(a, el){
     case 'adj': { const gg = S.games[S.sheet.gid]; addPen(gg, S.sheet.pid, d.pen, +d.d, false); break; }
     case 'paidStep': { const gg = S.games[S.sheet.gid]; setPayment(gg, S.sheet.pid, ((gg.paid && gg.paid[S.sheet.pid]) || 0) + (+d.d)); break; }
     case 'togglePaid': { const gg = S.games[d.gid]; const o = calc(gg).rows[d.pid]; setPaid(gg, d.pid, o.open > 0); if(o.open > 0){ sfx('kaching'); buzz(15); toast(pick(['Kasse sagt danke!','Bezahlt. Schulden ade!','Klingeling, bezahlt.'])); } break; }
-    case 'payAll': { gamesSorted().forEach(gg => { const o = calc(gg).rows[d.pid]; if(o && o.open > 0) setPaid(gg, d.pid, true); }); confetti(50); sfx('kaching'); toast('Alles beglichen. Respekt!'); S.sheet = null; break; }
+    case 'payAll': { const upto = d.gid && S.games[d.gid] ? S.games[d.gid] : null; const kk = x => x.date + '|' + String(x.createdAt || 0).padStart(15, '0'); gamesSorted().forEach(gg => { if(upto && kk(gg) > kk(upto)) return; const o = calc(gg).rows[d.pid]; if(o && o.open > 0) setPaid(gg, d.pid, true); }); if(!S.readOnly && debts().some(x => x.pid === d.pid && debtOpen(x) > 0)){ debts().forEach(x => { if(x.pid === d.pid) x.paid = x.cents; }); persist('config'); } confetti(50); sfx('kaching'); toast('Alles beglichen. Respekt!'); S.sheet = null; break; }
     case 'rosterCycle': {
       const gg = S.games[S.sheet.gid]; const order = ['present','excused','absent','out'];
       let r = gg.roster.find(x => x.id === d.pid);
@@ -1033,6 +1092,23 @@ function act(a, el){
     case 'arm': S.armed = d.key; setTimeout(() => { if(S.armed === d.key){ S.armed = null; render(); } }, 4000); break;
     case 'delGame': { S.armed = null; deleting.add(d.id); delete S.games[d.id]; persist('game:' + d.id); S.viewGameId = null; toast('Abend gelöscht.'); break; }
     case 'delExamples': { S.armed = null; Object.values(S.games).filter(x => x.example).forEach(x => { deleting.add(x.id); delete S.games[x.id]; persist('game:' + x.id); }); S.viewGameId = null; toast('Beispielabende gelöscht.'); break; }
+    case 'addDebt': {
+      if(S.readOnly){ toast('Nur Lesezugriff.'); return; }
+      const who = $('#debtWho').value, amt = parseEur($('#debtAmt').value), note = $('#debtNote').value.trim();
+      if(!who){ toast('Bitte eine Person wählen.'); $('#debtWho').focus(); return; }
+      if(!(amt > 0)){ toast('Bitte einen Betrag eingeben, z. B. 12,50.'); $('#debtAmt').focus(); return; }
+      S.config.debts = debts().concat([{id:uid(), pid:who, name:playerName(who), cents:amt, paid:0, note, date:todayISO()}]);
+      persist('config'); toast(playerName(who) + ': ' + eur(amt) + ' offen eingetragen.');
+      break;
+    }
+    case 'debtPaid': {
+      if(S.readOnly){ toast('Nur Lesezugriff.'); return; }
+      const x = debts().find(y => y.id === d.id); if(!x) return;
+      const wasOpen = debtOpen(x) > 0; x.paid = wasOpen ? x.cents : 0; persist('config');
+      if(wasOpen){ sfx('kaching'); buzz(15); toast(pick(['Kasse sagt danke!','Bezahlt. Schulden ade!','Klingeling, bezahlt.'])); }
+      break;
+    }
+    case 'debtDel': { S.armed = null; S.config.debts = debts().filter(x => x.id !== d.id); persist('config'); toast('Eintrag gelöscht.'); break; }
     case 'range': S.statRange = d.r; break;
     case 'metric': S.statMetric = d.m; break;
     case 'addPlayer': { const inp = $('#newPlayer'); const n = inp.value.trim(); if(!n){ inp.focus(); return; } let id = slug(n); while(S.config.players.some(p => p.id === id)) id += '-2'; S.config.players.push({id, name:n, active:true}); persist('config'); inp.value=''; inp.blur(); toast(n + ' ist jetzt dabei!'); break; }
@@ -1125,6 +1201,7 @@ document.addEventListener('keydown', e => {
   if(e.key === 'Escape' && S.sheet){ S.sheet = null; render(); }
   if(e.key === 'Enter' && e.target.id === 'newPlayer') act('addPlayer', e.target);
   if(e.key === 'Enter' && e.target.id === 'newPen') act('addPen', e.target);
+  if(e.key === 'Enter' && (e.target.id === 'debtAmt' || e.target.id === 'debtNote')){ e.target.blur(); act('addDebt', e.target); }
   if(e.key === 'Enter' && e.target.dataset && e.target.dataset.chg && e.target.type === 'text') e.target.blur();
 });
 document.addEventListener('pointerdown', e => {
@@ -1472,7 +1549,7 @@ function buildXlsx(games){
         let v = null, f = font(), al = {vertical:'middle', horizontal:'center'};
         switch(col.k){
           case 'name': v = r.name; al = {vertical:'middle', horizontal:'left'}; break;
-          case 'start': v = o.start / 100; al.horizontal = 'right'; break;
+          case 'start': v = o.start ? o.start / 100 : '–'; al.horizontal = 'right'; break;
           case 'att': v = here ? 'x' : null; break;
           case 'exc': v = r.att === 'excused' ? 'x' : null; break;
           case 'abs': v = r.att === 'absent' ? 'x' : null; break;
@@ -1516,28 +1593,30 @@ function buildXlsx(games){
 function overviewSheet(wb, games, thin){
   const ws = wb.addWorksheet('Übersicht', {pageSetup:{paperSize:9, orientation:'landscape', fitToPage:true, fitToWidth:1, fitToHeight:0}, views:[{state:'frozen', ySplit:3, xSplit:1}]});
   const players = {}; games.forEach(g => g.roster.forEach(r => players[r.id] = r.name));
+  const old = debts(); old.forEach(x => { if(!players[x.pid]) players[x.pid] = x.name || playerName(x.pid); });
   const ids = Object.keys(players).sort((a, b) => players[a].localeCompare(players[b], 'de'));
   const cs = games.map(calc);
   ws.getCell(1, 1).value = 'Kegelclub ' + S.config.club + ' – Übersicht ' + fmtDate(games[0].date) + ' bis ' + fmtDate(games[games.length-1].date);
   ws.getCell(1, 1).font = {name:'Calibri', size:14, bold:true};
-  const head = ['Name'].concat(games.map(g => fmtDate(g.date))).concat(['Summe', 'davon bezahlt', 'Noch offen']);
+  const head = ['Name'].concat(old.length ? ['vor der App'] : []).concat(games.map(g => fmtDate(g.date))).concat(['Summe', 'davon bezahlt', 'Noch offen']);
   ws.getRow(3).values = head;
   ws.getRow(3).eachCell(cell => { cell.font = {name:'Calibri', size:11, bold:true}; cell.alignment = {horizontal:'center', vertical:'middle', wrapText:true}; cell.border = {top:thin, bottom:thin, left:thin, right:thin}; cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFF2F2F2'}}; });
-  const colSum = games.map(() => 0); let tS = 0, tP = 0, tO = 0;
+  const colSum = games.map(() => 0); let tS = 0, tP = 0, tO = 0, tOld = 0;
   ids.forEach((id, i) => {
     let sum = 0, paid = 0, op = 0; const vals = [players[id]];
+    if(old.length){ const mine = old.filter(x => x.pid === id); const c0 = mine.reduce((s,x) => s + x.cents, 0); vals.push(mine.length ? c0 / 100 : null); sum += c0; paid += mine.reduce((s,x) => s + (x.paid || 0), 0); op += mine.reduce((s,x) => s + debtOpen(x), 0); tOld += c0; }
     cs.forEach((c, k) => { const o = c.rows[id]; if(o){ vals.push((o.total + o.fee) / 100); sum += o.total + o.fee; paid += o.paid; op += o.open; colSum[k] += o.total + o.fee; } else vals.push(null); });
     vals.push(sum / 100, paid / 100, op / 100); tS += sum; tP += paid; tO += op;
     ws.getRow(4 + i).values = vals;
   });
-  ws.getRow(4 + ids.length).values = ['Summe'].concat(colSum.map(v => v / 100)).concat([tS / 100, tP / 100, tO / 100]);
+  ws.getRow(4 + ids.length).values = ['Summe'].concat(old.length ? [tOld / 100] : []).concat(colSum.map(v => v / 100)).concat([tS / 100, tP / 100, tO / 100]);
   for(let r = 4; r <= 4 + ids.length; r++) ws.getRow(r).eachCell({includeEmpty:true}, (cell, cn) => {
     if(cn > head.length) return;
     cell.border = {top:thin, bottom:thin, left:thin, right:thin}; cell.font = {name:'Calibri', size:11, bold: r === 4 + ids.length || cn === head.length};
     if(cn > 1){ cell.numFmt = XL_MONEY; cell.alignment = {horizontal:'right'}; }
     if(cn === head.length && typeof cell.value === 'number' && cell.value > 0) cell.font = {name:'Calibri', size:11, bold:true, color:{argb:'FFE60000'}};
   });
-  ws.columns = [{width:16}].concat(games.map(() => ({width:12}))).concat([{width:12}, {width:13}, {width:12}]);
+  ws.columns = [{width:16}].concat(old.length ? [{width:12}] : []).concat(games.map(() => ({width:12}))).concat([{width:12}, {width:13}, {width:12}]);
 }
 
 /* ---------- PWA: offline cache, updates, install ---------- */
