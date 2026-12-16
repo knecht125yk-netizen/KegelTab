@@ -1349,7 +1349,8 @@ function sheetLayout(g){
     cols.push({k:'due', w:58, thick:true, parts:[['insgesamt zu zahlen', 'r']]});
   }
   // total width of the paper list: 1259 units; the box on the right gets the rest (at least 170)
-  const TOTAL = 1259, MINBOX = 170;
+  // with the two extra columns the box would get too narrow for the summary: give it more room then
+  const TOTAL = 1259, MINBOX = cols.some(c => c.k === 'prior') ? 250 : 170;
   const fixed = cols[0].w + cols[1].w, diag = cols.slice(2).reduce((s, c) => s + c.w, 0);
   if(fixed + diag > TOTAL - MINBOX){ const f = (TOTAL - MINBOX - fixed) / diag; cols.slice(2).forEach(c => c.w *= f); }
   let x = 0; cols.forEach(c => { c.x = x; x += c.w; });
@@ -1510,7 +1511,11 @@ function buildPdf(games){
     doc.setFontSize(sfs);
     summaryLines(g, c).forEach(([k, v], i) => {
       if(sy + 2 > yB - 1) return;
-      doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey); doc.text(k, bx0, sy);
+      // label and amount must not run into each other: shrink the label if the box is narrow
+      doc.setFont('helvetica', 'bold'); const vw = doc.getTextWidth(v);
+      doc.setFont('helvetica', 'normal'); const room = X(R) - 1.6 - vw - 2 - bx0, lw = doc.getTextWidth(k);
+      if(lw > room) doc.setFontSize(sfs * room / lw);
+      doc.setTextColor(...grey); doc.text(k, bx0, sy); doc.setFontSize(sfs);
       doc.setFont('helvetica', 'bold'); doc.setTextColor(...(((k === 'Noch offen' && c.open) || k === 'Insgesamt zu zahlen') ? red : ink)); doc.text(v, X(R) - 1.6, sy, {align:'right'});
       sy += sfs * PT * 1.65;
     });
