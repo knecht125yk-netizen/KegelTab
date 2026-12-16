@@ -1265,9 +1265,9 @@ async function saveFile(filename, blob){
   if(PWA && window.matchMedia && matchMedia('(pointer: coarse)').matches && navigator.canShare && window.File){
     const file = new File([blob], filename, {type: blob.type || 'application/octet-stream'});
     if(navigator.canShare({files:[file]})){
-      try{ await navigator.share({files:[file], title:filename}); }
-      catch(e){ if(e && e.name !== 'AbortError') toast('Teilen nicht möglich.'); }
-      return;
+      // Android Chrome refuses some file types (e.g. .json, .xlsx) when sharing: then simply download instead.
+      try{ await navigator.share({files:[file], title:filename}); return; }
+      catch(e){ if(e && e.name === 'AbortError') return; }
     }
   }
   const url = URL.createObjectURL(blob);
