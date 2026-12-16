@@ -1275,7 +1275,7 @@ async function saveFile(filename, blob){
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
-  toast('Gespeichert: ' + filename);
+  toast(ANDROID ? 'Gespeichert im Ordner „Download“ (App „Dateien“): ' + filename : 'Gespeichert: ' + filename);
 }
 /* ===== Excel + PDF in the layout of the paper list (Vorlage "Kegelliste", DIN A4 quer) =====
    Both exports share one layout: Datum / Kegelclub on top, slanted column heads (45°) with the price in red,
