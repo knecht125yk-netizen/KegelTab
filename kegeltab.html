@@ -1342,22 +1342,15 @@ function sheetLayout(g){
   cols.push({k:'avg', w:55, thick:true, parts:[['Durchschnitt ', ''], ['Ø ', ''], ['(ohne Startgeld)', 's']]});
   cols.push({k:'paid', w:54, parts:[['Bezahlt', '']]});
   cols.push({k:'open', w:54, thick:true, parts:[['noch offen ', ''], [fristTxt(R), 'r']]});
-  // Open amounts from before this evening (earlier evenings + amounts entered by hand): only when somebody has some.
-  const prior = {}; g.roster.forEach(r => prior[r.id] = priorOpen(g, r.id).sum);
-  if(Object.values(prior).some(v => v > 0)){
-    cols.push({k:'prior', w:54, parts:[['von früher offen ', ''], ['(alte Abende + vor der App)', 's']]});
-    cols.push({k:'due', w:58, thick:true, parts:[['insgesamt zu zahlen', 'r']]});
-  }
   // total width of the paper list: 1259 units; the box on the right gets the rest (at least 170)
-  // with the two extra columns the box would get too narrow for the summary: give it more room then
-  const TOTAL = 1259, MINBOX = cols.some(c => c.k === 'prior') ? 250 : 170;
+  const TOTAL = 1259, MINBOX = 170;
   const fixed = cols[0].w + cols[1].w, diag = cols.slice(2).reduce((s, c) => s + c.w, 0);
   if(fixed + diag > TOTAL - MINBOX){ const f = (TOTAL - MINBOX - fixed) / diag; cols.slice(2).forEach(c => c.w *= f); }
   let x = 0; cols.forEach(c => { c.x = x; x += c.w; });
   const box = {x, w: TOTAL - x};
   const kasse = pens.find(p => p.id === 'kasse');
   const roster = g.roster.slice().sort((a, b) => a.name.localeCompare(b.name, 'de'));
-  return {cols, box, kasse, roster, TOTAL, prior};
+  return {cols, box, kasse, roster, TOTAL};
 }
 function forgotKasse(g, c, lay){
   if(!lay.kasse) return '';
@@ -1365,12 +1358,8 @@ function forgotKasse(g, c, lay){
 }
 function summaryLines(g, c){
   const sumTotal = Object.values(c.rows).reduce((s, o) => s + o.total, 0);
-  const L = [['Gesamt (inkl. Startgeld)', moneyTxt(sumTotal)], ['Bezahlt', moneyTxt(c.paid)], ['Noch offen', moneyTxt(c.open)]];
-  if(c.fees) L.push(['davon Mahngebühren', moneyTxt(c.fees)]);
-  const pr = g.roster.reduce((t, r) => t + priorOpen(g, r.id).sum, 0);
-  if(pr) L.push(['Von früher offen', moneyTxt(pr)], ['Insgesamt zu zahlen', moneyTxt(c.open + pr)]);
-  L.push(['Anwesend', String(c.present)], ['Zahlbar bis', fmtDate(c.dueDate)]);
-  return L;
+  // PDF and Excel show only the total (incl. Startgeld) and the number of players present
+  return [['Gesamt (inkl. Startgeld)', moneyTxt(sumTotal)], ['Anwesend', String(c.present)]];
 }
 
 /* ---------- PDF ---------- */
@@ -1487,8 +1476,6 @@ function buildPdf(games){
           case 'open':
             if(o.open){ doc.setFont('helvetica', 'bold'); doc.setTextColor(...red); money(col, o.open); }
             break;
-          case 'prior': if(lay.prior[r.id]) money(col, lay.prior[r.id]); else doc.text('–', right(col), yb, {align:'right'}); break;
-          case 'due': { const t = o.open + (lay.prior[r.id] || 0); if(t){ doc.setFont('helvetica', 'bold'); doc.setTextColor(...red); money(col, t); } else doc.text('–', right(col), yb, {align:'right'}); break; }
         }
       });
     });
@@ -1515,8 +1502,8 @@ function buildPdf(games){
     let sy = by(3) + rowMM * 1.1;
     const sfs = Math.min(9, rowMM / PT * 0.52);
     doc.setFontSize(sfs);
-    // PDF: only the total (incl. Startgeld) and the number of players present
-    summaryLines(g, c).filter(([k]) => k === 'Gesamt (inkl. Startgeld)' || k === 'Anwesend').forEach(([k, v], i) => {
+    // only the total (incl. Startgeld) and the number of players present
+    summaryLines(g, c).forEach(([k, v], i) => {
       if(sy + 2 > yB - 1) return;
       // label and amount must not run into each other: shrink the label if the box is narrow
       doc.setFont('helvetica', 'bold'); const vw = doc.getTextWidth(v);
@@ -1621,12 +1608,10 @@ function buildXlsx(games){
           case 'avg': v = i === 0 ? c.avg / 100 : null; f = font({bold:true}); break;
           case 'paid': if(o.paid && o.open === 0){ v = '✓'; f = font({bold:true, size:13, color:{argb:'FF1D8A57'}}); } else { v = o.paid ? o.paid / 100 : null; al.horizontal = 'right'; } break;
           case 'open': v = o.open ? o.open / 100 : null; if(o.open) f = font({bold:true, color:{argb:RED}}); al.horizontal = 'right'; break;
-          case 'prior': v = lay.prior[r.id] ? lay.prior[r.id] / 100 : '–'; al.horizontal = 'right'; break;
-          case 'due': { const t = o.open + (lay.prior[r.id] || 0); v = t ? t / 100 : '–'; if(t) f = font({bold:true, color:{argb:RED}}); al.horizontal = 'right'; break; }
         }
         al.shrinkToFit = true; // never "#####": Excel makes the text smaller instead
         cell.value = v; cell.font = f; cell.alignment = al;
-        if(['start','total','avg','paid','open','prior','due'].includes(col.k) && typeof v === 'number') cell.numFmt = XL_MONEY;
+        if(['start','total','avg','paid','open'].includes(col.k) && typeof v === 'number') cell.numFmt = XL_MONEY;
         const isAvg = col.k === 'avg';
         cell.border = {left: j && cols[j - 1].thick ? med : thin, right: col.thick ? med : thin,
           top: isAvg && i > 0 ? undefined : thin, bottom: isAvg && i < n - 1 ? undefined : thin};
