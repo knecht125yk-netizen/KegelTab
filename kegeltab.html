@@ -1515,7 +1515,8 @@ function buildPdf(games){
     let sy = by(3) + rowMM * 1.1;
     const sfs = Math.min(9, rowMM / PT * 0.52);
     doc.setFontSize(sfs);
-    summaryLines(g, c).forEach(([k, v], i) => {
+    // PDF: only the total (incl. Startgeld) and the number of players present
+    summaryLines(g, c).filter(([k]) => k === 'Gesamt (inkl. Startgeld)' || k === 'Anwesend').forEach(([k, v], i) => {
       if(sy + 2 > yB - 1) return;
       // label and amount must not run into each other: shrink the label if the box is narrow
       doc.setFont('helvetica', 'bold'); const vw = doc.getTextWidth(v);
